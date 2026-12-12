@@ -30,7 +30,7 @@ jobs:
       - name: 1. 检出当前工作流仓库
         uses: actions/checkout@v4
 
-      - name: 2. 清理磁盘空间 (释放约 30GB 空间防止编译爆盘)
+      - name: 2. 清理磁盘空间
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           sudo apt-get clean
@@ -48,7 +48,7 @@ jobs:
             python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
             unzip vim wget xmlto xxd zlib1g-dev
 
-      - name: 4. 拉取 chasey-dev 源码并注入第三方插件源
+      - name: 4. 拉取源码并注入插件源
         run: |
           git clone --depth=1 -b "${REPO_BRANCH}" "https://${GH_HOST}/${REPO_PATH}.git" openwrt || \
           git clone --depth=1 "https://${GH_HOST}/${REPO_PATH}.git" openwrt
@@ -59,227 +59,91 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 5. 注入荣耀 FUR-602 专属设备树 (114MB 分区 + 网口/LED 适配)
+      - name: 5. 注入 FUR-602 专属设备树 (114MB 分区 + 网口/LED 适配)
         run: |
           cd openwrt
           DTS_DIR="target/linux/mediatek/dts"
           BASE_DTS=$(ls ${DTS_DIR}/mt7981*360*t7*.dts | head -n 1)
           NEW_DTS="${DTS_DIR}/mt7981b-honor-fur-602.dts"
-
-          # 1. 复制 360T7 设备树模板并替换机型标识
           cp -f "$BASE_DTS" "$NEW_DTS"
           sed -i 's/360,t7/honor,fur-602/g' "$NEW_DTS"
           sed -i 's/360 T7/HONOR FUR-602/g' "$NEW_DTS"
-
-          # 2. 修正按键、LED、网口顺序与 114MB (0x7200000) 分区表
-          python3 - << 'EOF'
+          python3 -c '
           import re
-          dts_path = "target/linux/mediatek/dts/mt7981b-honor-fur-602.dts"
-          with open(dts_path, "r") as f:
-              content = f.read()
-
-          # 替换 gpio-keys 节点 (Reset=GPIO1, Mesh=GPIO0)
-          keys_block = """\tkeys {
-          \t\tcompatible = "gpio-keys";
-          \t\treset {
-          \t\t\tlabel = "reset";
-          \t\t\tlinux,code = <KEY_RESTART>;
-          \t\t\tgpios = <&pio 1 GPIO_ACTIVE_LOW>;
-          \t\t};
-          \t\tmesh {
-          \t\t\tlabel = "mesh";
-          \t\t\tlinux,code = <BTN_9>;
-          \t\t\tlinux,input-type = <EV_SW>;
-          \t\t\tgpios = <&pio 0 GPIO_ACTIVE_LOW>;
-          \t\t};
-          \t};"""
-          content = re.sub(r'\t(gpio-)?keys\s*\{[\s\S]*?\n\t\};', keys_block, content, count=1)
-
-          # 替换 leds 节点 (绿灯=GPIO8, 红灯=GPIO13)
-          leds_block = """\tleds {
-          \t\tcompatible = "gpio-leds";
-          \t\tled_status_green: green {
-          \t\t\tlabel = "green:status";
-          \t\t\tgpios = <&pio 8 GPIO_ACTIVE_LOW>;
-          \t\t};
-          \t\tled_status_red: red {
-          \t\t\tlabel = "red:status";
-          \t\t\tgpios = <&pio 13 GPIO_ACTIVE_LOW>;
-          \t\t};
-          \t};"""
-          content = re.sub(r'\t(gpio-)?leds\s*\{[\s\S]*?\n\t\};', leds_block, content, count=1)
-
-          # 修正系统状态灯指向
-          content = re.sub(r'led-boot\s*=\s*&[^;]+;', 'led-boot = &led_status_red;', content)
-          content = re.sub(r'led-failsafe\s*=\s*&[^;]+;', 'led-failsafe = &led_status_red;', content)
-          content = re.sub(r'led-running\s*=\s*&[^;]+;', 'led-running = &led_status_green;', content)
-          content = re.sub(r'led-upgrade\s*=\s*&[^;]+;', 'led-upgrade = &led_status_red;', content)
-
-          # 修正 MT7531 网口顺序 (port@0=WAN, port@1~3=LAN1~3)
-          ports_block = """\t\t\tports {
-          \t\t\t\t#address-cells = <1>;
-          \t\t\t\t#size-cells = <0>;
-          \t\t\t\tport@0 {
-          \t\t\t\t\treg = <0>;
-          \t\t\t\t\tlabel = "wan";
-          \t\t\t\t};
-          \t\t\t\tport@1 {
-          \t\t\t\t\treg = <1>;
-          \t\t\t\t\tlabel = "lan1";
-          \t\t\t\t};
-          \t\t\t\tport@2 {
-          \t\t\t\t\treg = <2>;
-          \t\t\t\t\tlabel = "lan2";
-          \t\t\t\t};
-          \t\t\t\tport@3 {
-          \t\t\t\t\treg = <3>;
-          \t\t\t\t\tlabel = "lan3";
-          \t\t\t\t};
-          \t\t\t\tport@6 {
-          \t\t\t\t\treg = <6>;
-          \t\t\t\t\tlabel = "cpu";
-          \t\t\t\t\tethernet = <&gmac0>;
-          \t\t\t\t\tphy-mode = "2500base-x";
-          \t\t\t\t\tfixed-link {
-          \t\t\t\t\t\tspeed = <2500>;
-          \t\t\t\t\t\tfull-duplex;
-          \t\t\t\t\t\tpause;
-          \t\t\t\t\t};
-          \t\t\t\t};
-          \t\t\t};"""
-          content = re.sub(r'\t\t\tports\s*\{[\s\S]*?\n\t\t\t\};', ports_block, content, count=1)
-
-          # 强制锁定 114MB (0x7200000) UBI 大分区表
-          partitions_block = """\t\tpartitions {
-          \t\t\tcompatible = "fixed-partitions";
-          \t\t\t#address-cells = <1>;
-          \t\t\t#size-cells = <1>;
-
-          \t\t\tpartition@0 {
-          \t\t\t\tlabel = "BL2";
-          \t\t\t\treg = <0x0000000 0x0100000>;
-          \t\t\t\tread-only;
-          \t\t\t};
-
-          \t\t\tpartition@100000 {
-          \t\t\t\tlabel = "u-boot-env";
-          \t\t\t\treg = <0x0100000 0x0080000>;
-          \t\t\t};
-
-          \t\t\tfactory: partition@180000 {
-          \t\t\t\tlabel = "Factory";
-          \t\t\t\treg = <0x0180000 0x0200000>;
-          \t\t\t\tread-only;
-          \t\t\t};
-
-          \t\t\tpartition@380000 {
-          \t\t\t\tlabel = "FIP";
-          \t\t\t\treg = <0x0380000 0x0200000>;
-          \t\t\t};
-
-          \t\t\tpartition@580000 {
-          \t\t\t\tlabel = "ubi";
-          \t\t\t\treg = <0x0580000 0x7200000>;
-          \t\t\t};
-          \t\t};"""
-          content = re.sub(r'\t\tpartitions\s*\{[\s\S]*?\n\t\t\};', partitions_block, content, count=1)
-
-          with open(dts_path, "w") as f:
-              f.write(content)
-          EOF
-
-          # 3. 在 filogic.mk 中注册 honor_fur-602 并设置 IMAGE_SIZE := 116736k (114MB)
-          cat << 'EOF' >> target/linux/mediatek/image/filogic.mk
-
-          define Device/honor_fur-602
-            DEVICE_VENDOR := HONOR
-            DEVICE_MODEL := FUR-602
-            DEVICE_DTS := mt7981b-honor-fur-602
-            DEVICE_DTS_DIR := ../dts
-            DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware
-            UBINIZE_OPTS := -E 5
-            BLOCKSIZE := 128k
-            PAGESIZE := 2048
-            IMAGE_SIZE := 116736k
-            KERNEL_IN_UBI := 1
-            IMAGES += factory.bin
-            IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)
-            IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
-          endef
-          TARGET_DEVICES += honor_fur-602
-          EOF
-
-          # 4. 注册用户态网口与 LED 映射
+          p = "target/linux/mediatek/dts/mt7981b-honor-fur-602.dts"
+          s = open(p).read()
+          keys = "\tkeys {\n\t\tcompatible = \"gpio-keys\";\n\t\treset {\n\t\t\tlabel = \"reset\";\n\t\t\tlinux,code = <KEY_RESTART>;\n\t\t\tgpios = <&pio 1 GPIO_ACTIVE_LOW>;\n\t\t};\n\t\tmesh {\n\t\t\tlabel = \"mesh\";\n\t\t\tlinux,code = <BTN_9>;\n\t\t\tlinux,input-type = <EV_SW>;\n\t\t\tgpios = <&pio 0 GPIO_ACTIVE_LOW>;\n\t\t};\n\t};"
+          leds = "\tleds {\n\t\tcompatible = \"gpio-leds\";\n\t\tled_status_green: green {\n\t\t\tlabel = \"green:status\";\n\t\t\tgpios = <&pio 8 GPIO_ACTIVE_LOW>;\n\t\t};\n\t\tled_status_red: red {\n\t\t\tlabel = \"red:status\";\n\t\t\tgpios = <&pio 13 GPIO_ACTIVE_LOW>;\n\t\t};\n\t};"
+          ports = "\t\t\tports {\n\t\t\t\t#address-cells = <1>;\n\t\t\t\t#size-cells = <0>;\n\t\t\t\tport@0 { reg = <0>; label = \"wan\"; };\n\t\t\t\tport@1 { reg = <1>; label = \"lan1\"; };\n\t\t\t\tport@2 { reg = <2>; label = \"lan2\"; };\n\t\t\t\tport@3 { reg = <3>; label = \"lan3\"; };\n\t\t\t\tport@6 { reg = <6>; label = \"cpu\"; ethernet = <&gmac0>; phy-mode = \"2500base-x\"; fixed-link { speed = <2500>; full-duplex; pause; }; };\n\t\t\t};"
+          parts = "\t\tpartitions {\n\t\t\tcompatible = \"fixed-partitions\";\n\t\t\t#address-cells = <1>;\n\t\t\t#size-cells = <1>;\n\t\t\tpartition@0 { label = \"BL2\"; reg = <0x0000000 0x0100000>; read-only; };\n\t\t\tpartition@100000 { label = \"u-boot-env\"; reg = <0x0100000 0x0080000>; };\n\t\t\tfactory: partition@180000 { label = \"Factory\"; reg = <0x0180000 0x0200000>; read-only; };\n\t\t\tpartition@380000 { label = \"FIP\"; reg = <0x0380000 0x0200000>; };\n\t\t\tpartition@580000 { label = \"ubi\"; reg = <0x0580000 0x7200000>; };\n\t\t};"
+          s = re.sub(r"\t(gpio-)?keys\s*\{[\s\S]*?\n\t\};", keys, s, count=1)
+          s = re.sub(r"\t(gpio-)?leds\s*\{[\s\S]*?\n\t\};", leds, s, count=1)
+          s = re.sub(r"led-boot\s*=\s*&[^;]+;", "led-boot = &led_status_red;", s)
+          s = re.sub(r"led-failsafe\s*=\s*&[^;]+;", "led-failsafe = &led_status_red;", s)
+          s = re.sub(r"led-running\s*=\s*&[^;]+;", "led-running = &led_status_green;", s)
+          s = re.sub(r"led-upgrade\s*=\s*&[^;]+;", "led-upgrade = &led_status_red;", s)
+          s = re.sub(r"\t\t\tports\s*\{[\s\S]*?\n\t\t\t\};", ports, s, count=1)
+          s = re.sub(r"\t\tpartitions\s*\{[\s\S]*?\n\t\t\};", parts, s, count=1)
+          open(p, "w").write(s)
+          '
+          printf '\ndefine Device/honor_fur-602\n  DEVICE_VENDOR := HONOR\n  DEVICE_MODEL := FUR-602\n  DEVICE_DTS := mt7981b-honor-fur-602\n  DEVICE_DTS_DIR := ../dts\n  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware\n  UBINIZE_OPTS := -E 5\n  BLOCKSIZE := 128k\n  PAGESIZE := 2048\n  IMAGE_SIZE := 116736k\n  KERNEL_IN_UBI := 1\n  IMAGES += factory.bin\n  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)\n  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata\nendef\nTARGET_DEVICES += honor_fur-602\n' >> target/linux/mediatek/image/filogic.mk
           NET_FILE="target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
           LED_FILE="target/linux/mediatek/filogic/base-files/etc/board.d/01_leds"
           [ ! -f "$NET_FILE" ] && NET_FILE="target/linux/mediatek/mt7981/base-files/etc/board.d/02_network"
           [ ! -f "$LED_FILE" ] && LED_FILE="target/linux/mediatek/mt7981/base-files/etc/board.d/01_leds"
+          sed -i '/case "$board" in/a \	honor,fur-602)\n\t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"\n\t\t;;' "$NET_FILE"
+          sed -i '/case "$board" in/a \	honor,fur-602)\n\t\tucidef_set_led_netdev "wan" "WAN" "red:status" "wan" "link tx rx"\n\t\t;;' "$LED_FILE"
 
-          sed -i '/case "$board" in/a \
-          \thonor,fur-602)\n\
-          \t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"\n\
-          \t\t;;' "$NET_FILE"
-
-          sed -i '/case "$board" in/a \
-          \thonor,fur-602)\n\
-          \t\tucidef_set_led_netdev "wan" "WAN" "red:status" "wan" "link tx rx"\n\
-          \t\t;;' "$LED_FILE"
-
-      - name: 6. 生成配置文件 (.config) 与预装插件
+      - name: 6. 生成配置文件与预装插件
         run: |
           cd openwrt
-          cat << EOF > .config
-          CONFIG_TARGET_mediatek=y
-          CONFIG_TARGET_mediatek_filogic=y
-          CONFIG_TARGET_mediatek_filogic_DEVICE_honor_fur-602=y
-          CONFIG_PACKAGE_luci=y
-          CONFIG_PACKAGE_luci-ssl=y
-          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
-          CONFIG_PACKAGE_luci-theme-argon=y
-          CONFIG_PACKAGE_kmod-mt_wifi=y
-          CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
-          CONFIG_PACKAGE_luci-app-turboacc=y
-          CONFIG_PACKAGE_luci-i18n-turboacc-zh-cn=y
-          CONFIG_PACKAGE_luci-app-passwall=y
-          CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y
-          CONFIG_PACKAGE_luci-app-openclash=y
-          CONFIG_PACKAGE_luci-app-tailscale=y
-          CONFIG_PACKAGE_luci-i18n-tailscale-zh-cn=y
-          CONFIG_PACKAGE_luci-app-upnp=y
-          CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y
-          CONFIG_PACKAGE_luci-app-ttyd=y
-          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
-          EOF
+          printf "%s\n" \
+            "CONFIG_TARGET_mediatek=y" \
+            "CONFIG_TARGET_mediatek_filogic=y" \
+            "CONFIG_TARGET_mediatek_filogic_DEVICE_honor_fur-602=y" \
+            "CONFIG_PACKAGE_luci=y" \
+            "CONFIG_PACKAGE_luci-ssl=y" \
+            "CONFIG_PACKAGE_luci-i18n-base-zh-cn=y" \
+            "CONFIG_PACKAGE_luci-theme-argon=y" \
+            "CONFIG_PACKAGE_kmod-mt_wifi=y" \
+            "CONFIG_PACKAGE_luci-app-mtwifi-cfg=y" \
+            "CONFIG_PACKAGE_luci-app-turboacc=y" \
+            "CONFIG_PACKAGE_luci-i18n-turboacc-zh-cn=y" \
+            "CONFIG_PACKAGE_luci-app-passwall=y" \
+            "CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y" \
+            "CONFIG_PACKAGE_luci-app-openclash=y" \
+            "CONFIG_PACKAGE_luci-app-tailscale=y" \
+            "CONFIG_PACKAGE_luci-i18n-tailscale-zh-cn=y" \
+            "CONFIG_PACKAGE_luci-app-upnp=y" \
+            "CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y" \
+            "CONFIG_PACKAGE_luci-app-ttyd=y" \
+            "CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y" > .config
           make defconfig
 
-      - name: 7. 自定义默认管理 IP (192.168.10.1) 与 root 密码
+      - name: 7. 自定义默认管理 IP 与密码
         run: |
           cd openwrt
           mkdir -p files/etc/uci-defaults
-          cat << 'EOF' > files/etc/uci-defaults/99-custom-settings
-          uci set network.lan.ipaddr='${{ github.event.inputs.lan_ip }}'
-          uci commit network
+          printf "#!/bin/sh\nuci set network.lan.ipaddr='%s'\nuci commit network\n" "${{ github.event.inputs.lan_ip }}" > files/etc/uci-defaults/99-custom-settings
           if [ -n "${{ github.event.inputs.root_password }}" ]; then
-            echo -e "${{ github.event.inputs.root_password }}\n${{ github.event.inputs.root_password }}" | passwd root
+            printf "echo -e '%s\\\\n%s' | passwd root\n" "${{ github.event.inputs.root_password }}" "${{ github.event.inputs.root_password }}" >> files/etc/uci-defaults/99-custom-settings
           fi
-          exit 0
-          EOF
+          printf "exit 0\n" >> files/etc/uci-defaults/99-custom-settings
           chmod +x files/etc/uci-defaults/99-custom-settings
 
-      - name: 8. (可选) SSH 远程手动微调 menuconfig
+      - name: 8. SSH 远程调试 (可选)
         if: ${{ github.event.inputs.ssh_debug == 'true' }}
         uses: mxschmitt/action-tmate@v3
         with:
           limit-access-to-actor: true
 
-
-      - name: 9. 下载源码包 (Download Packages)
+      - name: 9. 下载源码包
         run: |
           cd openwrt
           make download -j$(nproc)
           find dl -size -1024c -exec ls -l {} \; -exec rm -f {} \;
 
-      - name: 10. 开始多线程编译固件
+      - name: 10. 多线程编译固件
         run: |
           cd openwrt
           make -j$(nproc) || make -j1 V=s
@@ -290,13 +154,9 @@ jobs:
           cp -rf openwrt/bin/targets/mediatek/filogic/* firmware_output/
           ls -lh firmware_output/
 
-      - name: 12. 上传固件包供下载 (Artifacts)
+      - name: 12. 上传固件包供下载
         uses: actions/upload-artifact@v4
         with:
           name: ImmortalWrt-FUR602-114M-6.12
           path: firmware_output/*
           retention-days: 14
-
-        run: |
-          cd openwrt
-          mkdir -p files/etc/uci-defaults
