@@ -59,7 +59,6 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-
       - name: 5. 注入 FUR-602 专属设备树 (114MB 分区 + 网口/LED 适配)
         run: |
           cd openwrt
@@ -87,7 +86,8 @@ jobs:
           s = re.sub(r"\t\tpartitions\s*\{[\s\S]*?\n\t\t\};", parts, s, count=1)
           open(p, "w").write(s)
           '
-          printf '\ndefine Device/honor_fur-602\n  DEVICE_VENDOR := HONOR\n  DEVICE_MODEL := FUR-602\n  DEVICE_DTS := mt7981b-honor-fur-602\n  DEVICE_DTS_DIR := ../dts\n  DEVICE_PACKAGES := kmod-mt7915e kmod-mt7981-firmware mt7981-wo-firmware\n  UBINIZE_OPTS := -E 5\n  BLOCKSIZE := 128k\n  PAGESIZE := 2048\n  IMAGE_SIZE := 116736k\n  KERNEL_IN_UBI := 1\n  IMAGES += factory.bin\n  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)\n  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata\nendef\nTARGET_DEVICES += honor_fur-602\n' >> target/linux/mediatek/image/filogic.mk
+          # 注意：此处已去掉开源驱动 kmod-mt7915e，避免与闭源 mt_wifi 冲突
+          printf '\ndefine Device/honor_fur-602\n  DEVICE_VENDOR := HONOR\n  DEVICE_MODEL := FUR-602\n  DEVICE_DTS := mt7981b-honor-fur-602\n  DEVICE_DTS_DIR := ../dts\n  UBINIZE_OPTS := -E 5\n  BLOCKSIZE := 128k\n  PAGESIZE := 2048\n  IMAGE_SIZE := 116736k\n  KERNEL_IN_UBI := 1\n  IMAGES += factory.bin\n  IMAGE/factory.bin := append-ubi | check-size $$$$(IMAGE_SIZE)\n  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata\nendef\nTARGET_DEVICES += honor_fur-602\n' >> target/linux/mediatek/image/filogic.mk
           NET_FILE="target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
           LED_FILE="target/linux/mediatek/filogic/base-files/etc/board.d/01_leds"
           [ ! -f "$NET_FILE" ] && NET_FILE="target/linux/mediatek/mt7981/base-files/etc/board.d/02_network"
@@ -95,9 +95,11 @@ jobs:
           sed -i '/case "$board" in/a \	honor,fur-602)\n\t\tucidef_set_interfaces_lan_wan "lan1 lan2 lan3" "wan"\n\t\t;;' "$NET_FILE"
           sed -i '/case "$board" in/a \	honor,fur-602)\n\t\tucidef_set_led_netdev "wan" "WAN" "red:status" "wan" "link tx rx"\n\t\t;;' "$LED_FILE"
 
-      - name: 6. 生成配置文件与预装插件
+      - name: 6. 生成配置文件与预装插件 (加载闭源驱动模板)
         run: |
           cd openwrt
+          # 优先导入仓库自带的 MT7981 闭源驱动预设配置，再追加机型与插件
+          [ -f defconfig/mt7981-ax3000.config ] && cp -f defconfig/mt7981-ax3000.config .config
           printf "%s\n" \
             "CONFIG_TARGET_mediatek=y" \
             "CONFIG_TARGET_mediatek_filogic=y" \
@@ -118,7 +120,7 @@ jobs:
             "CONFIG_PACKAGE_luci-app-upnp=y" \
             "CONFIG_PACKAGE_luci-i18n-upnp-zh-cn=y" \
             "CONFIG_PACKAGE_luci-app-ttyd=y" \
-            "CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y" > .config
+            "CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y" >> .config
           make defconfig
 
       - name: 7. 自定义默认管理 IP 与密码
